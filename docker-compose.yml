@@ -1,0 +1,93 @@
+name: chelitav1
+
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: chelitapp
+      POSTGRES_USER: ${POSTGRES_USER:-cheli}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cheli}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cheli} -d chelitapp"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  traccar:
+    image: traccar/traccar:6.18.0
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      CONFIG_USE_ENVIRONMENT_VARIABLES: "true"
+      DATABASE_DRIVER: org.postgresql.Driver
+      DATABASE_URL: jdbc:postgresql://db:5432/traccar
+      DATABASE_USER: ${POSTGRES_USER:-cheli}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:-cheli}
+      WEB_PORT: "8082"
+      TELTONIKA_PORT: "5027"
+      FORWARD_TYPE: json
+      FORWARD_URL: http://backend:8000/webhooks/traccar
+      FORWARD_HEADER: "X-Traccar-Secret: ${TRACCAR_SHARED_SECRET:?Define TRACCAR_SHARED_SECRET en .env}"
+      FORWARD_RETRY_ENABLE: "true"
+      WEB_SERVICE_ACCOUNT_TOKEN: ${TRACCAR_ADMIN_TOKEN:?Define TRACCAR_ADMIN_TOKEN en .env}
+      LOGGER_CONSOLE: "true"
+      WEB_ORIGIN: http://localhost:5173
+    volumes:
+      - traccardata:/opt/traccar/data
+    ports:
+      - "8082:8082"
+      - "5027:5027/tcp"
+
+  backend:
+    build: ./backend
+    env_file: .env
+    environment:
+      DB_HOST: db
+      DB_USER: ${POSTGRES_USER:-cheli}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-cheli}
+    depends_on:
+      db:
+        condition: service_healthy
+    command: >-
+      sh -c "alembic upgrade head &&
+      uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  seed:
+    build: ./backend
+    env_file: .env
+    environment:
+      DB_HOST: db
+      DB_USER: ${POSTGRES_USER:-cheli}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-cheli}
+    depends_on:
+      backend:
+        condition: service_healthy
+    command: ["python", "-m", "app.seeds"]
+    restart: "no"
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: http://localhost:8000
+    depends_on:
+      - backend
+    ports:
+      - "5173:5173"
+
+volumes:
+  pgdata:
+  traccardata:
