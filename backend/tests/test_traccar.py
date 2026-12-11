@@ -24,13 +24,18 @@ class _ClienteFalso:
     def __exit__(self, *args):
         return False
 
-    def get(self, url, params=None, headers=None):
-        self.llamadas.append(("get", url, params))
-        return _Respuesta(200, self.dispositivos)
-
-    def post(self, url, headers=None, json=None):
-        self.llamadas.append(("post", url, json))
-        return _Respuesta(200, {})
+    def request(self, method, url, params=None, headers=None, json=None):
+        metodo = method.lower()
+        if metodo == "get":
+            self.llamadas.append(("get", url, params))
+            return _Respuesta(200, self.dispositivos)
+        if metodo == "post":
+            self.llamadas.append(("post", url, json))
+            return _Respuesta(200, {})
+        if metodo == "delete":
+            self.llamadas.append(("delete", url, None))
+            return _Respuesta(204, {})
+        raise AssertionError(f"método inesperado: {method}")
 
 
 def _preparar(monkeypatch, dispositivos):

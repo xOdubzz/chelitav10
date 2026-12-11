@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hmac import compare_digest
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
@@ -22,7 +22,8 @@ router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 NUDOS_A_KMH = 1.852
 
 
-def _parse_fecha(position: TraccarPositionIn) -> datetime:
+def _parse_fecha(position: TraccarPositionIn) -> datetime | None:
+    """Extrae la fecha del reporte. Devuelve None si falta o es inválida."""
     for value in (position.fixTime, position.deviceTime, position.serverTime):
         if not value:
             continue
@@ -33,7 +34,16 @@ def _parse_fecha(position: TraccarPositionIn) -> datetime:
         if fecha.tzinfo is None:
             fecha = fecha.replace(tzinfo=timezone.utc)
         return fecha.astimezone(timezone.utc)
-    return datetime.now(timezone.utc)
+    return None
+
+
+def _fecha_valida(fecha: datetime) -> bool:
+    """Rechaza fechas imposibles o fuera de ventana para evitar replay/basura."""
+    ahora = datetime.now(timezone.utc)
+    return (
+        fecha <= ahora + timedelta(seconds=settings.webhook_max_future_seconds)
+        and fecha >= ahora - timedelta(hours=settings.webhook_max_past_hours)
+    )
 
 
 def _parse_ignicion(valor: object) -> bool:
@@ -52,11 +62,12 @@ def recibir_posicion(
     x_traccar_secret: str | None = Header(default=None, alias="X-Traccar-Secret"),
     db: Session = Depends(get_db),
 ):
-    if not x_traccar_secret or not compare_digest(
-        x_traccar_secret.encode("utf-8"), settings.traccar_shared_secret.encode("utf-8")
-    ):
+    secreto = (settings.traccar_shared_secret or "").encode("utf-8")
+    recibido = (x_traccar_secret or "").encode("utf-8")
+    # compare_digest también sobre longitudes distintas evita diferencias de tiempo.
+    if not secreto or not x_traccar_secret or not compare_digest(recibido, secreto):
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Secreto de Traccar inválido"
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="No autorizado"
         )
 
     position = payload.position
@@ -66,8 +77,16 @@ def recibir_posicion(
         )
     )
     if unidad is None:
-        # No revelar si el IMEI existe: solo se registra internamente.
-        logger.warning("Posición Ignorada: IMEI desconocido o unidad inactiva imei=%s", payload.device.uniqueId)
+        # Respuesta uniforme para no permitir enumeración de IMEIs.
+        logger.warning("Webhook Traccar rechazado por dispositivo no registrado")
+        return None
+
+    fecha_reporte = _parse_fecha(position)
+    if fecha_reporte is None or not _fecha_valida(fecha_reporte):
+        logger.warning(
+            "Posición descartada por fecha ausente/fuera de ventana position_id=%s",
+            position.id,
+        )
         return None
 
     posicion_id = position.id
@@ -90,7 +109,7 @@ def recibir_posicion(
         velocidad=velocidad,
         rumbo=rumbo,
         ignicion=ignicion,
-        fecha_reporte=_parse_fecha(position),
+        fecha_reporte=fecha_reporte,
         traccar_position_id=posicion_id,
     )
     db.add(ubicacion)

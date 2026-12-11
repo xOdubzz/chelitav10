@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from sqlalchemy import func, select
 
@@ -5,7 +7,12 @@ from app.models import Ubicacion
 from app.core.config import settings
 
 
-def payload(imei: str = "123456789012345", position_id: int = 5001):
+def _fix_time_reciente() -> str:
+    # Fecha reciente para pasar la validación de ventana temporal.
+    return (datetime.now(timezone.utc) - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def payload(imei: str = "123456789012345", position_id: int = 5001, fix_time: str | None = None):
     return {
         "device": {"uniqueId": imei, "name": "Unidad 14"},
         "position": {
@@ -15,7 +22,7 @@ def payload(imei: str = "123456789012345", position_id: int = 5001):
             "speed": 42.5,
             "course": 275.0,
             "attributes": {"ignition": True},
-            "fixTime": "2026-11-29T12:00:00.000Z",
+            "fixTime": _fix_time_reciente() if fix_time is None else fix_time,
         },
     }
 
@@ -58,6 +65,20 @@ def test_webhook_ignora_imei_desconocido(cliente, sesion):
     respuesta = cliente.post(
         "/webhooks/traccar",
         json=payload(imei="000000000000000", position_id=6000),
+        headers={"X-Traccar-Secret": settings.traccar_shared_secret},
+    )
+    assert respuesta.status_code == 204
+    assert sesion.scalar(select(func.count()).select_from(Ubicacion)) == 0
+
+
+def test_webhook_rechaza_fecha_fuera_de_ventana(cliente, sesion):
+    from conftest import crear_catalogo
+
+    crear_catalogo(sesion)
+    vieja = (datetime.now(timezone.utc) - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    respuesta = cliente.post(
+        "/webhooks/traccar",
+        json=payload(position_id=7001, fix_time=vieja),
         headers={"X-Traccar-Secret": settings.traccar_shared_secret},
     )
     assert respuesta.status_code == 204

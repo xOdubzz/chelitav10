@@ -1,13 +1,16 @@
+import logging
 from collections.abc import Callable
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError
+from jose import ExpiredSignatureError, JWTError
 from sqlalchemy.orm import Session
 
 from app.core.security import decode_access_token
 from app.db.session import get_db
 from app.models.usuario import Usuario
+
+logger = logging.getLogger(__name__)
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 
@@ -36,8 +39,13 @@ def get_current_user(
     try:
         payload = decode_access_token(token)
         user_id = int(payload["sub"])
-    except (JWTError, KeyError, ValueError, TypeError) as exc:
-        raise CREDENCIALES_INVALIDAS from exc
+    except ExpiredSignatureError:
+        raise CREDENCIALES_INVALIDAS
+    except JWTError:
+        raise CREDENCIALES_INVALIDAS
+    except (KeyError, ValueError, TypeError):
+        logger.warning("Token con formato de claims inválido")
+        raise CREDENCIALES_INVALIDAS
 
     # Se recarga desde BD para que cambios de rol/baja surtan efecto de inmediato.
     user = db.get(Usuario, user_id)

@@ -3,9 +3,9 @@ import os
 # La suite usa una base de datos separada; estas variables se leen antes de importar la app.
 os.environ["DB_NAME"] = "chelitapp_test"
 os.environ.setdefault("DB_HOST", "localhost")
-os.environ.setdefault("TRACCAR_SHARED_SECRET", "secreto-de-prueba")
+os.environ.setdefault("TRACCAR_SHARED_SECRET", "secreto-de-prueba-0123456789abcdef")
 os.environ.setdefault("TRACCAR_ADMIN_TOKEN", "")
-os.environ.setdefault("JWT_SECRET", "jwt-de-prueba")
+os.environ.setdefault("JWT_SECRET", "jwt-de-prueba-0123456789abcdef0123456789abcdef")
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

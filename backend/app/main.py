@@ -24,17 +24,38 @@ VENTANA_LOGIN = 60.0
 
 _intentos_login: dict[str, deque[float]] = defaultdict(deque)
 _bloqueo_login = Lock()
+_intentos_webhook: dict[str, deque[float]] = defaultdict(deque)
+_bloqueo_webhook = Lock()
+
+
+def _ip_cliente(request: Request) -> str:
+    # Se confía en el host directo; detrás de un proxy real se debe configurar
+    # forwarding de forma explícita en la capa de despliegue.
+    return request.client.host if request.client else "desconocida"
 
 
 @app.middleware("http")
-async def proteccion_csrf(request: Request, call_next):
+async def protecciones_http(request: Request, call_next):
     if request.url.path == "/webhooks/traccar":
         longitud = request.headers.get("content-length")
         if longitud and longitud.isdigit() and int(longitud) > MAX_BODY_WEBHOOK:
             return JSONResponse(status_code=413, content={"detail": "Payload demasiado grande"})
 
+        ip = _ip_cliente(request)
+        ahora = time.monotonic()
+        with _bloqueo_webhook:
+            intentos = _intentos_webhook[ip]
+            while intentos and ahora - intentos[0] > settings.webhook_rate_window_seconds:
+                intentos.popleft()
+            if len(intentos) >= settings.webhook_rate_limit:
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Demasiadas solicitudes de webhook"},
+                )
+            intentos.append(ahora)
+
     if request.url.path == "/auth/login":
-        ip = request.client.host if request.client else "desconocida"
+        ip = _ip_cliente(request)
         ahora = time.monotonic()
         with _bloqueo_login:
             intentos = _intentos_login[ip]
@@ -46,6 +67,8 @@ async def proteccion_csrf(request: Request, call_next):
                 )
             intentos.append(ahora)
 
+    # CSRF aplica a mutaciones autenticadas por cookie. Los requests con Bearer
+    # no dependen de cookies para autenticarse, por lo que no son vulnerables a CSRF.
     if (
         request.method in METODOS_CON_CSRF
         and not request.url.path.startswith(RUTAS_EXENTAS_DE_CSRF)
@@ -56,7 +79,23 @@ async def proteccion_csrf(request: Request, call_next):
         cabecera = request.headers.get("x-csrf-token")
         if not cookie or not cabecera or not compare_digest(cookie, cabecera):
             return JSONResponse(status_code=403, content={"detail": "Token CSRF inválido"})
-    return await call_next(request)
+
+    response = await call_next(request)
+
+    # Cabeceras de seguridad básicas (complementan HTTPS/HSTS del reverse proxy).
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+    )
+    if settings.cookie_secure:
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    return response
 
 
 # CORS se añade después para que sea el middleware más externo y cubra también los 403.

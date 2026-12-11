@@ -12,9 +12,24 @@ from app.models.usuario import Usuario
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# Marcador usado solo en tests/ejemplos; nunca debe usarse en despliegue real.
+CONTRASENA_INSEGURA = "cambia-esta-contraseña"
+
+
+def _validar_password_inicial(password: str) -> None:
+    if not password or password == CONTRASENA_INSEGURA:
+        raise RuntimeError(
+            "SUPERADMIN_PASSWORD no está configurado de forma segura; "
+            "define una contraseña fuerte en .env antes de ejecutar el seed."
+        )
+    if len(password) < 12:
+        raise RuntimeError("SUPERADMIN_PASSWORD debe tener al menos 12 caracteres.")
+
 
 def seed_superadmin() -> None:
     email = settings.superadmin_email.lower()
+    _validar_password_inicial(settings.superadmin_password)
+
     with SessionLocal() as db:
         usuario = db.scalar(select(Usuario).where(Usuario.email == email))
         if usuario is None:
@@ -35,7 +50,7 @@ def seed_superadmin() -> None:
             usuario.password_hash = hash_password(settings.superadmin_password)
             accion = "actualizado"
         db.commit()
-    logger.info("Superadmin %s: %s", accion, email)
+    logger.info("Superadmin %s", accion)
 
 
 if __name__ == "__main__":
